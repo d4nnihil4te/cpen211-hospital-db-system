@@ -1,0 +1,252 @@
+# CPEN 211: Database System Design — Project 2 Report
+## Hospital Management and Patient Record System (Accra Hospital)
+
+- **Database Engine:** PostgreSQL 16.16 (`hospital_db`)
+- **Application Stack:** Node.js + Express + `pg` (parameterized SQL) + HTML/CSS/Vanilla JS
+- **SQL Scripts:** [`db/schema.sql`](../db/schema.sql), [`db/queries.sql`](../db/queries.sql), [`db/indexing.sql`](../db/indexing.sql), [`db/transaction.sql`](../db/transaction.sql), [`db/security.sql`](../db/security.sql)
+
+---
+
+## Task 1: Relational Database Design & Normalization (3NF)
+
+### Entity-Relationship Diagram
+
+```mermaid
+erDiagram
+    DEPARTMENTS ||--o{ DOCTORS : "employs"
+    DEPARTMENTS ||--o{ APPOINTMENTS : "hosts"
+    PATIENTS ||--o{ APPOINTMENTS : "books"
+    DOCTORS ||--o{ APPOINTMENTS : "assigned"
+    APPOINTMENTS ||--o| CONSULTATIONS : "produces"
+    CONSULTATIONS ||--o{ PRESCRIPTIONS : "issues"
+    PATIENTS ||--o{ BILLS : "owes"
+    CONSULTATIONS ||--o| BILLS : "billed_for"
+    BILLS ||--o{ PAYMENTS : "settled_by"
+
+    DEPARTMENTS {
+        int dept_id PK
+        varchar dept_name UK
+        int floor_number
+        varchar phone
+    }
+    DOCTORS {
+        int doctor_id PK
+        varchar staff_number UK
+        varchar full_name
+        varchar specialization
+        varchar email UK
+        int dept_id FK
+    }
+    PATIENTS {
+        int patient_id PK
+        varchar hospital_number UK
+        varchar full_name
+        date dob
+        varchar gender
+        varchar phone
+        varchar email UK
+    }
+    APPOINTMENTS {
+        int appointment_id PK
+        int patient_id FK
+        int doctor_id FK
+        int dept_id FK
+        timestamp scheduled_at
+        varchar status
+        text reason
+    }
+    CONSULTATIONS {
+        int consultation_id PK
+        int appointment_id FK, UK
+        text notes
+        text diagnosis
+        numeric fee
+        timestamp consulted_at
+    }
+    PRESCRIPTIONS {
+        int prescription_id PK
+        int consultation_id FK
+        varchar medication_name
+        varchar dosage
+        varchar duration
+        text instructions
+    }
+    BILLS {
+        int bill_id PK
+        int patient_id FK
+        int consultation_id FK, UK
+        numeric total_amount
+        numeric amount_paid
+        numeric balance_due
+        varchar status
+        timestamp created_at
+    }
+    PAYMENTS {
+        int payment_id PK
+        int bill_id FK
+        numeric amount_paid
+        varchar method
+        varchar reference_code UK
+        timestamp paid_at
+    }
+```
+
+### Normalization Justification (3NF)
+- **1NF:** All columns store atomic values and every table has a single-column surrogate identity primary key (`GENERATED ALWAYS AS IDENTITY`). There are no repeating groups.
+- **2NF:** Because every table uses a single-column primary key, there are no partial functional dependencies on composite keys.
+- **3NF:** Non-key attributes depend only on their table's primary key — no transitive dependencies exist:
+  - Department metadata (`floor_number`, `phone`) is isolated in `departments`.
+  - Doctor profiles are stored once in `doctors` referencing `dept_id`.
+  - Patient demographics are stored once in `patients`, eliminating duplicate registrations via `UNIQUE (hospital_number)` and `UNIQUE (email)`.
+  - Consultation diagnoses and fees live in `consultations`, separate from `appointments` and `prescriptions`.
+  - Billing integrity is enforced at the database level with `CHECK (balance_due = total_amount - amount_paid)` and `UNIQUE (reference_code)` on `payments`.
+
+### Key Constraints Implemented
+- `UNIQUE` constraints prevent duplicate `dept_name`, `staff_number`, `hospital_number`, `email`, `consultation_id` (1:1 billing), `appointment_id` (1:1 consultation), and `reference_code` (duplicate payment prevention).
+- `CHECK` constraints validate `floor_number BETWEEN 0 AND 20`, `dob <= CURRENT_DATE`, valid `gender` values, appointment `status`, non-negative `fee`/`total_amount`/`amount_paid`/`balance_due`, positive payment amounts, allowed payment `method`, and the balance invariant `balance_due = total_amount - amount_paid`.
+- Foreign keys use `ON UPDATE CASCADE ON DELETE RESTRICT` (and `ON DELETE CASCADE` for `prescriptions` linked to a consultation).
+
+---
+
+## Task 2: Advanced SQL Queries
+
+All 10 queries live verbatim in [`db/queries.sql`](../db/queries.sql) and are wired into the web app's **SQL Analytics** view via parameterized bindings (`$1`, `$2`, …) in [`server/sqlCatalog.js`](../server/sqlCatalog.js):
+
+1. **Patient appointment histories** (`JOIN`, parameterized by `p.hospital_number = $1`).
+2. **Appointments assigned to a doctor** (`JOIN`, parameterized by `d.staff_number = $1`).
+3. **Doctors with the highest number of appointments** — demonstrates **CTEs** (`doctor_counts`, `ranked_doctors`) and the **`DENSE_RANK()` window function**.
+4. **Total revenue generated by each department** (`LEFT JOIN`, `COUNT(DISTINCT ...)`, `COALESCE(SUM(...))`).
+5. **Patients with outstanding bills** (filters `balance_due > $1` and `status IN ('Unpaid', 'Partially Paid')`).
+6. **Patients who visited more than three times** (`GROUP BY` + `HAVING COUNT(...) > $1`).
+7. **Monthly hospital revenue reports** — demonstrates a **CTE** (`monthly_payments`), `DATE_TRUNC('month', paid_at)`, and `TO_CHAR`.
+8. **Rank doctors by consultations performed** — demonstrates the **`DENSE_RANK()` window function**.
+9. **Average consultation charges by department** (`ROUND(COALESCE(AVG(c.fee), 0.00), 2)`).
+10. **Appointments that have not been completed** (`WHERE a.status <> $1`).
+
+---
+
+## Task 3: Indexing & Query Performance Report
+
+Synthetic load generated using `generate_series(1, 50000)` on `appointments` (50,003 total rows) on **PostgreSQL 16.16**.
+
+### Indexes Created
+```sql
+CREATE INDEX idx_appointments_doctor_status ON appointments (doctor_id, status);
+CREATE INDEX idx_appointments_patient_time ON appointments (patient_id, scheduled_at DESC);
+CREATE INDEX idx_bills_patient_status ON bills (patient_id, status);
+```
+
+### Before vs. After Benchmark Summary
+
+| Query | Before (No Index) | After (Indexed) | Plan Change | Speedup |
+| --- | --- | --- | --- | --- |
+| **Q1:** `appointments WHERE doctor_id = 1 AND status = 'Completed'` | `4.113 ms` (569 hit buffers) | `3.261 ms` (569 hit + 12 read buffers) | `Seq Scan` → `Bitmap Heap Scan → Bitmap Index Scan (idx_appointments_doctor_status)` | **1.26× faster** |
+| **Q2:** `appointments WHERE patient_id = 1 ORDER BY scheduled_at DESC LIMIT 50` | `5.518 ms` (572 hit buffers, top-N sort) | `0.071 ms` (4 hit + 2 read buffers) | `Seq Scan + Sort` → `Index Scan (idx_appointments_patient_time)` | **77.7× faster** |
+| **Q3:** `bills WHERE patient_id = 1 AND status = 'Partially Paid'` | `0.034 ms` (1 hit buffer) | `0.037 ms` (1 hit buffer) | `Seq Scan` → `Seq Scan` | Optimizer keeps Seq Scan |
+
+### Key `EXPLAIN (ANALYZE, BUFFERS)` Outputs
+
+#### Q1 — Before Indexing
+```text
+Seq Scan on appointments  (cost=0.00..1319.05 rows=12448 width=58) (actual time=0.009..3.716 rows=12501 loops=1)
+  Filter: ((doctor_id = 1) AND ((status)::text = 'Completed'::text))
+  Rows Removed by Filter: 37502
+  Buffers: shared hit=569
+Planning Time: 0.307 ms
+Execution Time: 4.113 ms
+```
+
+#### Q1 — After Indexing
+```text
+Bitmap Heap Scan on appointments  (cost=176.14..932.23 rows=12473 width=58) (actual time=0.396..2.732 rows=12501 loops=1)
+  Recheck Cond: ((doctor_id = 1) AND ((status)::text = 'Completed'::text))
+  Heap Blocks: exact=569
+  Buffers: shared hit=569 read=12
+  ->  Bitmap Index Scan on idx_appointments_doctor_status  (cost=0.00..173.02 rows=12473 width=0) (actual time=0.335..0.336 rows=12501 loops=1)
+        Index Cond: ((doctor_id = 1) AND ((status)::text = 'Completed'::text))
+Planning Time: 0.516 ms
+Execution Time: 3.261 ms
+```
+
+#### Q2 — Before Indexing
+```text
+Limit  (cost=1743.52..1743.64 rows=50 width=58) (actual time=5.476..5.483 rows=50 loops=1)
+  Buffers: shared hit=572
+  ->  Sort  (cost=1743.52..1784.87 rows=16541 width=58) (actual time=5.474..5.477 rows=50 loops=1)
+        Sort Key: scheduled_at DESC
+        Sort Method: top-N heapsort  Memory: 38kB
+        ->  Seq Scan on appointments  (cost=0.00..1194.04 rows=16541 width=58) (actual time=0.008..3.364 rows=16668 loops=1)
+              Filter: (patient_id = 1)
+              Rows Removed by Filter: 33335
+Planning Time: 0.411 ms
+Execution Time: 5.518 ms
+```
+
+#### Q2 — After Indexing
+```text
+Limit  (cost=0.29..8.39 rows=50 width=58) (actual time=0.033..0.044 rows=50 loops=1)
+  Buffers: shared hit=4 read=2
+  ->  Index Scan using idx_appointments_patient_time on appointments  (cost=0.29..2698.79 rows=16661 width=58) (actual time=0.032..0.040 rows=50 loops=1)
+        Index Cond: (patient_id = 1)
+Planning Time: 0.392 ms
+Execution Time: 0.071 ms
+```
+
+### Explanation of Observed Differences
+1. **Q1 (`idx_appointments_doctor_status`):** Roughly **25%** of the 50,003 synthetic rows match `doctor_id = 1 AND status = 'Completed'` (12,501 rows), spread across all 569 heap pages. PostgreSQL therefore upgrades from a plain `Seq Scan` to a `Bitmap Index Scan` + `Bitmap Heap Scan`, avoiding row-by-row predicate evaluation on 37,502 non-matching rows (`4.113 ms → 3.261 ms`). Selectivity would be even higher with realistic doctor counts (e.g., 20–50 doctors).
+2. **Q2 (`idx_appointments_patient_time`):** Ordering by `scheduled_at DESC` with `LIMIT 50` benefits dramatically (**77.7× faster**, `572 → 6` buffer reads) because the composite B-tree index matches both the `WHERE patient_id = 1` filter and the descending sort order, allowing PostgreSQL to stop reading after the first 50 index entries with no sort step.
+3. **Q3 (`idx_bills_patient_status`):** With only 2 sample rows occupying 1 heap page, PostgreSQL's cost-based optimizer intentionally prefers a `Seq Scan` over an index lookup because reading a single page is cheaper than traversing the B-tree. Once `bills` grows significantly, this index will automatically be picked.
+
+---
+
+## Task 4: Transaction Management, ACID & Concurrency Control
+
+Scenario: A patient pays **GH₵500.00** toward Bill #2 (`total_amount = 650.00`, `amount_paid = 150.00`, `balance_due = 500.00`).
+
+### Transaction Pattern ([`db/transaction.sql`](../db/transaction.sql))
+1. `BEGIN;` starts the atomic transaction.
+2. `SELECT bill_id, balance_due, status FROM bills WHERE bill_id = $1 FOR UPDATE;` acquires an **exclusive row-level lock** on the bill row so concurrent transactions must wait.
+3. `INSERT INTO payments (...)` inserts the payment with a `UNIQUE` `reference_code` (blocks duplicate submissions with SQLSTATE `23505`).
+4. `UPDATE bills ... WHERE bill_id = $1 AND balance_due >= $2` updates `amount_paid`, `balance_due`, and `status` atomically. If 0 rows are affected (overpayment / insufficient balance), or any error occurs, `ROLLBACK;` reverts the payment insert too.
+5. `COMMIT;` durably persists both changes together.
+
+### ACID Properties Demonstrated
+- **Atomicity:** Using the app's **Simulate failure** toggle injects an error after `INSERT INTO payments` and before `UPDATE bills`; `ROLLBACK` ensures zero orphaned payment rows remain.
+- **Consistency:** Table `CHECK` (`balance_due = total_amount - amount_paid`, `balance_due >= 0`) and `UNIQUE (reference_code)` constraints guarantee valid states before and after every transaction.
+- **Isolation:** `SELECT ... FOR UPDATE` serializes concurrent updates to the same bill row.
+- **Durability:** Once `COMMIT` succeeds, PostgreSQL writes changes to the WAL so they survive crashes/restarts.
+
+### Concurrent Two-User Simulation Outcome
+Two separate PostgreSQL client connections attempted to pay **GH₵500.00** each on Bill #2 (balance **GH₵500.00**) simultaneously:
+1. **User A** started a transaction, acquired the `FOR UPDATE` row lock, updated Bill #2 to `balance_due = 0.00` (`Paid`), inserted the payment, and executed **`COMMIT`**.
+2. **User B** started in parallel and **blocked on the row lock** until User A committed. Once unblocked, User B read the fresh committed balance (`GH₵0.00`), failed the `balance_due >= 500.00` check, and cleanly executed **`ROLLBACK`**.
+- **Result:** `User A = COMMIT`, `User B = ROLLBACK`, final `balance_due = 0.00` — zero double-payment or lost update.
+
+---
+
+## Task 5: Database Security (RBAC) & Backup/Restoration
+
+Three roles are configured in [`db/security.sql`](../db/security.sql) (and extended for live app lookups/sequences in [`db/security_full.sql`](../db/security_full.sql)):
+
+| Role | `patients` | `appointments` | `consultations` | `prescriptions` | `bills` | `payments` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`administrator`** | ALL | ALL | ALL | ALL | ALL | ALL |
+| **`doctor`** | SELECT | SELECT | SELECT, INSERT, UPDATE | SELECT, INSERT, UPDATE | — (denied) | **REVOKED** (no INSERT/UPDATE/DELETE) |
+| **`receptionist`** | SELECT, INSERT, UPDATE | SELECT, INSERT, UPDATE | — (denied) | — (denied) | SELECT | **REVOKED** (no INSERT/UPDATE/DELETE) |
+
+### Verified Enforcement Results
+Testing directly through separate PostgreSQL role pools in the **Security & Backup** tab:
+- `receptionist` → `INSERT INTO patients` → **ALLOWED**
+- `receptionist` → `INSERT INTO payments` → **DENIED (`42501 permission denied`)**
+- `doctor` → `INSERT INTO consultations` → **ALLOWED**
+- `doctor` → `INSERT INTO payments` → **DENIED (`42501 permission denied`)**
+
+### Backup & Restoration Commands
+```bash
+# Backup (generates full SQL dump with DROP/CREATE statements)
+pg_dump -h localhost -p 5432 -U hospital_admin -d hospital_db --clean --if-exists -f backups/hospital_db_backup.sql
+
+# Restore
+psql -h localhost -p 5432 -U hospital_admin -d hospital_db -v ON_ERROR_STOP=1 -f backups/hospital_db_backup.sql
+```
+Both commands are also executable directly inside the app's **Security & Backup** view.

@@ -1,0 +1,16 @@
+{
+  "name": "accra-hospital-db-app",
+  "version": "1.0.0",
+  "description": "CPEN 211 Project 2: Hospital Management and Patient Record System (PostgreSQL + Express + Vanilla JS)",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "db:init": "node server/initDb.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  }
+}

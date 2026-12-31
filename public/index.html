@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Accra Hospital — Management &amp; PostgreSQL Record System</title>
+  <meta name="description" content="Hospital Management and Patient Record System powered by PostgreSQL. Supports registrations, parameterized SQL analytics, indexing benchmarks, ACID billing transactions, and RBAC security." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="Primary Navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">Accra Hospital</div>
+          <div class="brand-sub">CPEN 211 · PostgreSQL</div>
+        </div>
+      </div>
+
+      <nav class="nav-groups">
+        <div class="nav-group">
+          <div class="nav-label">Workspace</div>
+          <button class="nav-item active" data-view="overview" id="nav-overview">
+            <span class="nav-icon">◫</span>
+            <span>Overview</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-label">Hospital Records · Task 1</div>
+          <button class="nav-item" data-view="patients" id="nav-patients">
+            <span class="nav-icon">◎</span>
+            <span>Patients</span>
+          </button>
+          <button class="nav-item" data-view="appointments" id="nav-appointments">
+            <span class="nav-icon">◷</span>
+            <span>Appointments</span>
+          </button>
+          <button class="nav-item" data-view="clinical" id="nav-clinical">
+            <span class="nav-icon">✚</span>
+            <span>Consultations &amp; Rx</span>
+          </button>
+          <button class="nav-item" data-view="staff" id="nav-staff">
+            <span class="nav-icon">◈</span>
+            <span>Doctors &amp; Depts</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-label">Database Tasks · 2–5</div>
+          <button class="nav-item" data-view="queries" id="nav-queries">
+            <span class="nav-icon">⌕</span>
+            <span>SQL Analytics</span>
+            <span class="nav-count">10</span>
+          </button>
+          <button class="nav-item" data-view="performance" id="nav-performance">
+            <span class="nav-icon">◴</span>
+            <span>Indexing &amp; Perf</span>
+          </button>
+          <button class="nav-item" data-view="billing" id="nav-billing">
+            <span class="nav-icon">₵</span>
+            <span>Billing &amp; ACID</span>
+          </button>
+          <button class="nav-item" data-view="security" id="nav-security">
+            <span class="nav-icon">⛨</span>
+            <span>Security &amp; Backup</span>
+          </button>
+          <button class="nav-item" data-view="schema" id="nav-schema">
+            <span class="nav-icon">⬡</span>
+            <span>ER Diagram &amp; SQL</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="conn-indicator" id="conn-indicator">
+          <span class="conn-dot"></span>
+          <span id="conn-label">Connecting…</span>
+        </div>
+        <div class="role-selector-wrap">
+          <label for="global-role-select" class="role-mini-label">Active DB Role</label>
+          <select id="global-role-select" class="role-select">
+            <option value="hospital_admin">hospital_admin (full)</option>
+            <option value="administrator">administrator</option>
+            <option value="doctor">doctor</option>
+            <option value="receptionist">receptionist</option>
+          </select>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Toggle menu">☰</button>
+          <div>
+            <h1 class="page-title" id="page-title">Overview</h1>
+            <p class="page-subtitle" id="page-subtitle">Hospital operations, PostgreSQL record counts, and quick task access</p>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button class="btn btn-ghost btn-sm" id="toggle-sql-drawer-btn" title="Toggle live SQL log">
+            <span>SQL Log</span>
+            <span class="counter-chip" id="sql-log-count">0</span>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="reset-db-btn" title="Reset database to initial sample data">
+            Reset Sample Data
+          </button>
+        </div>
+      </header>
+
+      <main class="content-area" id="main-content">
+        <!-- Views rendered dynamically by JS modules -->
+      </main>
+    </div>
+
+    <!-- Collapsible Live SQL Execution Log Drawer -->
+    <aside class="sql-drawer" id="sql-drawer" aria-label="Live SQL Execution Log">
+      <div class="sql-drawer-header">
+        <div>
+          <div class="sql-drawer-title">Live PostgreSQL Query Log</div>
+          <div class="sql-drawer-sub">Every UI action &amp; parameterized value executed</div>
+        </div>
+        <div class="sql-drawer-actions">
+          <button class="btn btn-ghost btn-xs" id="clear-sql-log-btn">Clear</button>
+          <button class="btn btn-ghost btn-xs" id="close-sql-drawer-btn">✕</button>
+        </div>
+      </div>
+      <div class="sql-drawer-body" id="sql-drawer-body">
+        <div class="empty-state compact">
+          Run any query or submit a form to inspect the exact PostgreSQL statement and bound parameters here.
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="/js/app.js"></script>
+  <script src="/js/views-records.js"></script>
+  <script src="/js/views-queries.js"></script>
+  <script src="/js/views-perf.js"></script>
+  <script src="/js/views-billing.js"></script>
+  <script src="/js/views-security.js"></script>
+  <script src="/js/views-schema.js"></script>
+</body>
+</html>
