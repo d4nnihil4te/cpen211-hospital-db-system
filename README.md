@@ -32,6 +32,13 @@ hospital-db-app/
 - **Full Project Report (Tasks 1–5):** [docs/REPORT.md](docs/REPORT.md)
 - **Demo Video:** *(Add demo video link here)*
 
+## Deploy Live (One-Click on Render)
+1. Go to [render.com](https://render.com) and sign in with GitHub.
+2. Click **New → Blueprint** and select `d4nnihil4te/cpen211-hospital-db-system`.
+3. Click **Apply** — Render reads [`render.yaml`](render.yaml), provisions a free PostgreSQL database and Node.js web service, injects `DATABASE_URL` with SSL, and automatically seeds `db/schema.sql` on first startup.
+
+*(Note: Free managed PostgreSQL plans restrict `CREATE ROLE`, so Tasks 1–4 run live in full on Render while Task 5 role-switching demonstrates full enforcement on local PostgreSQL.)*
+
 ## Quick Start (Local)
 
 1. Ensure PostgreSQL 14+ is running and create the database & admin user:

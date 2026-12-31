@@ -1,19 +1,33 @@
 const { Pool } = require('pg');
 require('dotenv').config();
 
-const baseConfig = {
-  host: process.env.PGHOST || 'localhost',
-  port: Number(process.env.PGPORT || 5432),
-  database: process.env.PGDATABASE || 'hospital_db',
-};
+const connectionString = process.env.DATABASE_URL || null;
+const useSsl =
+  process.env.PGSSLMODE === 'require' ||
+  (Boolean(connectionString) && !/(localhost|127\.0\.0\.1)/i.test(connectionString));
+
+const baseConfig = connectionString
+  ? {
+      connectionString,
+      ssl: useSsl ? { rejectUnauthorized: false } : false,
+    }
+  : {
+      host: process.env.PGHOST || 'localhost',
+      port: Number(process.env.PGPORT || 5432),
+      database: process.env.PGDATABASE || 'hospital_db',
+    };
 
 // Primary pool for schema management, benchmarking, backups, and default app access
-const adminPool = new Pool({
-  ...baseConfig,
-  user: process.env.PGUSER || 'hospital_admin',
-  password: process.env.PGPASSWORD || 'hospital_pass_2026',
-  max: 15,
-});
+const adminPool = new Pool(
+  connectionString
+    ? { ...baseConfig, max: 15 }
+    : {
+        ...baseConfig,
+        user: process.env.PGUSER || 'hospital_admin',
+        password: process.env.PGPASSWORD || 'hospital_pass_2026',
+        max: 15,
+      }
+);
 
 // Separate role pools so Task 5 genuinely enforces PostgreSQL RBAC permissions
 const roleCredentials = {
@@ -40,12 +54,23 @@ function getRolePool(roleName) {
     throw new Error(`Unknown PostgreSQL role: ${roleName}`);
   }
   if (!rolePools[roleName]) {
-    rolePools[roleName] = new Pool({
-      ...baseConfig,
-      user: creds.user,
-      password: creds.password,
-      max: 5,
-    });
+    if (connectionString) {
+      const parsed = new URL(connectionString);
+      parsed.username = creds.user;
+      parsed.password = creds.password;
+      rolePools[roleName] = new Pool({
+        connectionString: parsed.toString(),
+        ssl: useSsl ? { rejectUnauthorized: false } : false,
+        max: 5,
+      });
+    } else {
+      rolePools[roleName] = new Pool({
+        ...baseConfig,
+        user: creds.user,
+        password: creds.password,
+        max: 5,
+      });
+    }
   }
   return rolePools[roleName];
 }
@@ -68,6 +93,8 @@ async function runTimedQuery(pool, text, params = []) {
 module.exports = {
   adminPool,
   baseConfig,
+  connectionString,
+  useSsl,
   roleCredentials,
   getRolePool,
   runTimedQuery,

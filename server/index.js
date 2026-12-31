@@ -5,7 +5,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 require('dotenv').config();
 
-const { adminPool, baseConfig, getRolePool, runTimedQuery } = require('./db');
+const { adminPool, baseConfig, connectionString, getRolePool, runTimedQuery } = require('./db');
 const { TASK2_QUERIES, TASK3_QUERIES } = require('./sqlCatalog');
 
 const execFileAsync = promisify(execFile);
@@ -1022,8 +1022,9 @@ app.post('/api/security/test', async (req, res) => {
   if (!test) return res.status(400).json({ error: 'Unknown test operation.' });
 
   const pool = getRolePool(role);
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
     const result = await client.query(test.sql, test.params);
     await client.query('ROLLBACK');
@@ -1037,7 +1038,8 @@ app.post('/api/security/test', async (req, res) => {
       message: `ALLOWED — Role "${role}" has permission to execute this statement (test transaction rolled back cleanly).`,
     });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    const isMissingRole = err.code === '28P01' || err.code === '28000' || /role .* does not exist/i.test(err.message || '');
     res.json({
       role,
       operation,
@@ -1046,10 +1048,12 @@ app.post('/api/security/test', async (req, res) => {
       sql: test.sql,
       pgCode: err.code || null,
       error: err.message,
-      message: `DENIED (${err.code || 'ERROR'}) — ${err.message}`,
+      message: isMissingRole
+        ? `Role "${role}" is not available on this managed host (CREATE ROLE requires local PostgreSQL privileges). See db/security.sql for the role configuration.`
+        : `DENIED (${err.code || 'ERROR'}) — ${err.message}`,
     });
   } finally {
-    client.release();
+    if (client) client.release();
   }
 });
 
@@ -1078,12 +1082,13 @@ app.post('/api/backup/create', async (req, res) => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const fileName = `hospital_db_${stamp}.sql`;
   const filePath = path.join(BACKUP_DIR, fileName);
-  const env = { ...process.env, PGPASSWORD: process.env.PGPASSWORD || 'hospital_pass_2026' };
+  const env = connectionString
+    ? { ...process.env }
+    : { ...process.env, PGPASSWORD: process.env.PGPASSWORD || 'hospital_pass_2026' };
 
-  try {
-    await execFileAsync(
-      'pg_dump',
-      [
+  const args = connectionString
+    ? [connectionString, '--clean', '--if-exists', '-f', filePath]
+    : [
         '-h', baseConfig.host,
         '-p', String(baseConfig.port),
         '-U', process.env.PGUSER || 'hospital_admin',
@@ -1091,16 +1096,21 @@ app.post('/api/backup/create', async (req, res) => {
         '--clean',
         '--if-exists',
         '-f', filePath,
-      ],
-      { env }
-    );
+      ];
+
+  const displayCmd = connectionString
+    ? `pg_dump "$DATABASE_URL" --clean --if-exists -f backups/${fileName}`
+    : `pg_dump -h ${baseConfig.host} -p ${baseConfig.port} -U ${process.env.PGUSER || 'hospital_admin'} -d ${baseConfig.database} --clean --if-exists -f backups/${fileName}`;
+
+  try {
+    await execFileAsync('pg_dump', args, { env });
     const stat = fs.statSync(filePath);
     const content = fs.readFileSync(filePath, 'utf8');
     res.status(201).json({
       fileName,
       sizeBytes: stat.size,
       createdAt: stat.mtime.toISOString(),
-      command: `pg_dump -h ${baseConfig.host} -p ${baseConfig.port} -U hospital_admin -d ${baseConfig.database} --clean --if-exists -f backups/${fileName}`,
+      command: displayCmd,
       preview: content.split('\n').slice(0, 28).join('\n'),
     });
   } catch (err) {
@@ -1114,26 +1124,37 @@ app.post('/api/backup/restore', async (req, res) => {
   if (!fileName || !fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'Backup file not found.' });
   }
-  const env = { ...process.env, PGPASSWORD: process.env.PGPASSWORD || 'hospital_pass_2026' };
-  try {
-    await execFileAsync(
-      'psql',
-      [
+  const env = connectionString
+    ? { ...process.env }
+    : { ...process.env, PGPASSWORD: process.env.PGPASSWORD || 'hospital_pass_2026' };
+
+  const args = connectionString
+    ? [connectionString, '-v', 'ON_ERROR_STOP=1', '-f', filePath]
+    : [
         '-h', baseConfig.host,
         '-p', String(baseConfig.port),
         '-U', process.env.PGUSER || 'hospital_admin',
         '-d', baseConfig.database,
         '-v', 'ON_ERROR_STOP=1',
         '-f', filePath,
-      ],
-      { env }
-    );
-    await adminPool.query(fs.readFileSync(path.join(DB_DIR, 'security_full.sql'), 'utf8'));
+      ];
+
+  const displayCmd = connectionString
+    ? `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backups/${fileName}`
+    : `psql -h ${baseConfig.host} -p ${baseConfig.port} -U ${process.env.PGUSER || 'hospital_admin'} -d ${baseConfig.database} -v ON_ERROR_STOP=1 -f backups/${fileName}`;
+
+  try {
+    await execFileAsync('psql', args, { env });
+    try {
+      await adminPool.query(fs.readFileSync(path.join(DB_DIR, 'security_full.sql'), 'utf8'));
+    } catch (_) {
+      // Managed Postgres hosts may restrict CREATE ROLE
+    }
     res.json({
       ok: true,
       fileName,
-      command: `psql -h ${baseConfig.host} -p ${baseConfig.port} -U hospital_admin -d ${baseConfig.database} -v ON_ERROR_STOP=1 -f backups/${fileName}`,
-      message: `Database restored cleanly from ${fileName} and RBAC permissions re-applied.`,
+      command: displayCmd,
+      message: `Database restored cleanly from ${fileName}.`,
     });
   } catch (err) {
     res.status(500).json({ error: err.stderr || err.message });
@@ -1144,16 +1165,27 @@ app.post('/api/backup/restore', async (req, res) => {
 app.post('/api/db/reset', async (req, res) => {
   try {
     const schemaSql = fs.readFileSync(path.join(DB_DIR, 'schema.sql'), 'utf8');
-    const securitySql = fs.readFileSync(path.join(DB_DIR, 'security_full.sql'), 'utf8');
     await adminPool.query(schemaSql);
-    await adminPool.query(securitySql);
-    res.json({ ok: true, message: 'Database reset to initial sample records and RBAC roles.' });
+    let rolesApplied = true;
+    try {
+      const securitySql = fs.readFileSync(path.join(DB_DIR, 'security_full.sql'), 'utf8');
+      await adminPool.query(securitySql);
+    } catch (_) {
+      rolesApplied = false;
+    }
+    res.json({
+      ok: true,
+      rolesApplied,
+      message: rolesApplied
+        ? 'Database reset to initial sample records and RBAC roles.'
+        : 'Database reset to initial sample records (RBAC role creation skipped on managed host).',
+    });
   } catch (err) {
     res.status(500).json(formatPgError(err));
   }
 });
 
-// Serve raw user SQL scripts for inspection
+// Serve raw SQL scripts for inspection
 app.get('/api/scripts/:name', (req, res) => {
   const allowed = ['schema.sql', 'queries.sql', 'indexing.sql', 'transaction.sql', 'security.sql', 'security_full.sql'];
   const name = path.basename(req.params.name);
@@ -1170,6 +1202,28 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
-app.listen(PORT, () => {
-  console.log(`Accra Hospital DB App listening on http://localhost:${PORT}`);
+async function ensureSchemaInitialized() {
+  try {
+    const check = await adminPool.query(`SELECT to_regclass('public.departments') AS tbl`);
+    if (!check.rows[0].tbl) {
+      console.log('Empty database detected — initializing schema.sql seed data...');
+      const schemaSql = fs.readFileSync(path.join(DB_DIR, 'schema.sql'), 'utf8');
+      await adminPool.query(schemaSql);
+      console.log('Schema initialized successfully.');
+    }
+    try {
+      const securitySql = fs.readFileSync(path.join(DB_DIR, 'security_full.sql'), 'utf8');
+      await adminPool.query(securitySql);
+    } catch (roleErr) {
+      console.warn('Skipped RBAC role creation (expected on managed free Postgres):', roleErr.message);
+    }
+  } catch (err) {
+    console.error('Database startup check failed:', err.message);
+  }
+}
+
+ensureSchemaInitialized().finally(() => {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Accra Hospital DB App listening on port ${PORT}`);
+  });
 });
